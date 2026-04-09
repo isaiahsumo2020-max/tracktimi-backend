@@ -1,19 +1,42 @@
 const router = require('express').Router();
 const attendanceController = require('../controllers/attendance.controller');
+const { authenticateToken } = require('../middleware/role.middleware');
 
-// POST /api/attendance/checkin
+// Protect all routes
+router.use(authenticateToken);
+
+// 1. GET checkin status (The frontend calls this immediately after checkin)
+router.get('/status', attendanceController.getCheckinStatus);
+
+// 2. Actions
 router.post('/checkin', attendanceController.checkIn);
+router.post('/checkout', attendanceController.checkOut);
 
-// GET /api/attendance/recent?limit=20
+// 3. History
+router.get('/my-history', attendanceController.getMyHistory);
+
+// 4. Break Management
+router.post('/break-start', attendanceController.startBreak);
+router.post('/break-end', attendanceController.endBreak);
+router.get('/breaks', attendanceController.getBreaks);
+
+// 5. Analytics & Statistics
+router.get('/analytics', attendanceController.getAnalytics);
+
+// 6. Current Shift Information
+router.get('/current-shift', attendanceController.getCurrentShift);
+
+// 7. Admin Utilities
 router.get('/recent', attendanceController.getRecent);
 
-// GET /api/attendance/logs?page=1&limit=25
-router.get('/logs', attendanceController.getOrgLogs);
+// 8. USER DASHBOARD - READ-ONLY DATA
+router.get('/dashboard/summary', attendanceController.getUserDashboard);
 
-// GET /api/attendance/summary
-router.get('/summary', attendanceController.getOrgSummary);
+// 9. NOTIFICATIONS
+router.get('/notifications', attendanceController.getNotifications);
+router.put('/notifications/:notifyId/read', attendanceController.markNotificationAsRead);
 
-// GET /api/attendance/report
-router.get('/report', attendanceController.generateReport);
+// 10. CLOCK-OUT ALERTS (Admin/System - can be called periodically)
+router.post('/alerts/check-clock-out', attendanceController.checkAndSendClockOutAlerts);
 
 module.exports = router;

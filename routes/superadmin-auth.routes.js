@@ -1,168 +1,102 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');  // ✅ FIXED: Added import
-const db = require('../config/db');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 const router = express.Router();
+const db = require('../config/db');
 
-// ✅ SUPERADMIN LOGIN - MISSING ENDPOINT
+// MUST match the secret in your server.js
+const JWT_SECRET = process.env.JWT_SECRET || 'tracktimi_secret_2026';
+
 router.post('/login', async (req, res) => {
-  try {
-    const { email, password } = req.body;
+  const { email, password } = req.body;
+
+  // 1. Check for hardcoded SuperAdmin
+  if (email === 'superadmin@tracktimi.com' && password === 'superpass123') {
+    // Find or use superadmin user from database
+    // For now, use a fixed superadmin ID (1) or from env
+    const superAdminUserId = process.env.SUPER_ADMIN_USER_ID || 1;
     
-    console.log('🔍 SuperAdmin Login Attempt:', { email, password, receivedEmail: email, receivedPassword: password });
+    const token = jwt.sign(
+      { 
+        userId: superAdminUserId,
+        role: 'SuperAdmin', 
+        email: email, 
+        isSuperAdmin: true 
+      }, 
+      JWT_SECRET, 
+      { expiresIn: '24h' }
+    );
+
+    console.log("✅ SuperAdmin access granted to:", email, "with userId:", superAdminUserId);
     
-    // ✅ Default superadmin credentials (change in production)
-    if (email === 'superadmin@tracktimi.com' && password === 'superpass123') {
-      const JWT_SECRET = process.env.JWT_SECRET || 'your-super-secret-jwt-key-change-in-production';
+    return res.json({
+      success: true,
+      token,
+      user: { role: 'SuperAdmin', email, isSuperAdmin: true }
+    });
+  }
+
+  // 2. Check database for Admin users
+  const query = `
+    SELECT u.User_ID, u.First_Name, u.SurName, u.Email, u.Password, u.User_Type_ID, 
+           o.Org_ID, o.Org_Name
+    FROM User u
+    LEFT JOIN Organization o ON u.Org_ID = o.Org_ID
+    WHERE u.Email = ? AND u.User_Type_ID = 1
+  `;
+
+  db.get(query, [email], async (err, user) => {
+    if (err) {
+      console.error('Database error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    try {
+      // Verify password
+      const passwordMatch = await bcrypt.compare(password, user.Password);
       
+      if (!passwordMatch) {
+        return res.status(401).json({ error: 'Invalid credentials' });
+      }
+
+      // Create token for admin user
       const token = jwt.sign(
-        { role: 'SuperAdmin', email: email }, 
-        JWT_SECRET, 
+        {
+          userId: user.User_ID,
+          email: user.Email,
+          name: `${user.First_Name} ${user.SurName}`,
+          role: 'Admin',
+          orgId: user.Org_ID,
+          orgName: user.Org_Name,
+          isAdmin: true
+        },
+        JWT_SECRET,
         { expiresIn: '24h' }
       );
-      
-      console.log('✅ SuperAdmin login successful for:', email);
+
+      console.log("✅ Admin access granted to:", email);
+
       res.json({
         success: true,
         token,
-        user: { role: 'SuperAdmin', email }
+        user: {
+          id: user.User_ID,
+          role: 'Admin',
+          email: user.Email,
+          name: `${user.First_Name} ${user.SurName}`,
+          orgId: user.Org_ID,
+          orgName: user.Org_Name
+        }
       });
-    } else {
-      console.log('❌ Invalid credentials. Expected: superadmin@tracktimi.com / superpass123');
-      res.status(401).json({ error: 'Invalid superadmin credentials' });
+    } catch (hashErr) {
+      console.error('Password verification error:', hashErr);
+      res.status(500).json({ error: 'Authentication failed' });
     }
-  } catch (error) {
-    console.error('💥 Login error:', error);
-    res.status(500).json({ error: 'Login server error' });
-  }
-});
-
-// ⭐ SUPER ADMIN MIDDLEWARE (separate from org users)
-const authenticateSuperAdmin = (req, res, next) => {
-  // Check both Authorization and X-SuperAdmin-Token headers
-  let authHeader = req.headers['authorization'];
-  let token = authHeader && authHeader.split(' ')[1];
-  
-  // Fallback to X-SuperAdmin-Token header
-  if (!token) {
-    authHeader = req.headers['x-superadmin-token'];
-    token = authHeader && authHeader.split(' ')[1];
-  }
-
-  if (!token) {
-    return res.status(401).json({ error: 'Super Admin token required' });
-  }
-
-  const JWT_SECRET = process.env.JWT_SECRET || 'your-super-secret-jwt-key-change-in-production';
-  
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err || decoded.role !== 'SuperAdmin') {
-      return res.status(403).json({ error: 'Super Admin access required' });
-    }
-    req.superAdmin = decoded;
-    next();
   });
-};
-
-// ✅ APPLY MIDDLEWARE ONLY TO PROTECTED ROUTES (not login)
-router.use('/dashboard', authenticateSuperAdmin);
-router.use('/organizations', authenticateSuperAdmin);
-router.use('/users', authenticateSuperAdmin);
-
-// GET /api/superadmin/dashboard - Main stats
-router.get('/dashboard', (req, res) => {
-  db.all(`
-    SELECT 
-      COUNT(DISTINCT o.Org_ID) as totalOrgs,
-      COUNT(DISTINCT u.User_ID) as totalUsers,
-      COUNT(a.Attend_ID) as todayCheckins,
-      COUNT(DISTINCT d.Dep_ID) as totalDepts
-    FROM Organization o
-    LEFT JOIN User u ON u.Org_ID = o.Org_ID
-    LEFT JOIN Attendance a ON a.Org_ID = o.Org_ID AND DATE(a.Check_in_time) = DATE('now')
-    LEFT JOIN Department d ON d.Org_ID = o.Org_ID
-  `, (err, stats) => {
-    if (err) return res.status(500).json({ error: 'Database error' });
-    
-    res.json({
-      success: true,
-      stats: stats[0] || { totalOrgs: 0, totalUsers: 0, todayCheckins: 0, totalDepts: 0 }
-    });
-  });
-});
-
-// GET /api/superadmin/organizations - All organizations
-router.get('/organizations', (req, res) => {
-  db.all(`
-    SELECT 
-      o.Org_ID, o.Org_Name, o.Org_Slug, o.Created_at,
-      COUNT(u.User_ID) as userCount,
-      COUNT(DISTINCT d.Dep_ID) as deptCount,
-      sp.Plan_Name
-    FROM Organization o
-    LEFT JOIN User u ON u.Org_ID = o.Org_ID AND u.Is_Active = 1
-    LEFT JOIN Department d ON d.Org_ID = o.Org_ID
-    LEFT JOIN OrganizationSubscription os ON os.Org_ID = o.Org_ID
-    LEFT JOIN SubscriptionPlan sp ON sp.Plan_ID = os.Plan_ID
-    GROUP BY o.Org_ID
-    ORDER BY o.Created_at DESC
-    LIMIT 50
-  `, (err, organizations) => {
-    if (err) return res.status(500).json({ error: 'Database error' });
-    
-    res.json({
-      success: true,
-      organizations: organizations.map(org => ({
-        ...org,
-        initials: org.Org_Name.slice(0, 2).toUpperCase(),
-        created: new Date(org.Created_at).toLocaleDateString()
-      }))
-    });
-  });
-});
-
-// GET /api/superadmin/users - All users across orgs
-router.get('/users', (req, res) => {
-  db.all(`
-    SELECT 
-      u.User_ID, u.First_Name, u.SurName, u.Email, u.Is_Active,
-      o.Org_Name, o.Org_Slug,
-      r.Role_Name, d.Depart_Name
-    FROM User u
-    JOIN Organization o ON u.Org_ID = o.Org_ID
-    LEFT JOIN Role r ON u.Role_ID = r.Role_ID
-    LEFT JOIN Department d ON u.Depart_ID = d.Dep_ID
-    ORDER BY u.Created_at DESC
-    LIMIT 100
-  `, (err, users) => {
-    if (err) return res.status(500).json({ error: 'Database error' });
-    
-    res.json({
-      success: true,
-      users: users.map(user => ({
-        ...user,
-        fullName: `${user.First_Name} ${user.SurName}`,
-        initials: (user.First_Name[0] + user.SurName[0]).toUpperCase()
-      }))
-    });
-  });
-});
-
-// DELETE /api/superadmin/organizations/:orgId - Delete org + cascade
-router.delete('/organizations/:orgId', (req, res) => {
-  const { orgId } = req.params;
-  
-  db.run(
-    'DELETE FROM Organization WHERE Org_ID = ?', [orgId],
-    function(err) {
-      if (err) return res.status(500).json({ error: 'Failed to delete organization' });
-      
-      res.json({
-        success: true,
-        message: `Organization deleted successfully (${this.changes} affected)`,
-        deletedOrgId: orgId
-      });
-    }
-  );
 });
 
 module.exports = router;
